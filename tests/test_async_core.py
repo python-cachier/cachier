@@ -587,55 +587,63 @@ class TestConcurrentAccess:
 
         async_func.clear_cache()
 
-    async def test_stale_entry_being_processed_with_next_time(self):
-        """Test concurrent calls with stale cache and next_time=True return stale values.
+    async def test_stale_entry_being_processed_with_next_time(self) -> None:
+        """Return the stale value to both callers while a single refresh runs.
 
-        When cache is stale and next_time=True, concurrent calls should return the stale value while background
-        recalculation happens.
-
+        Force staleness only for these calls so the final read checks the refreshed value.
         """
         call_count = 0
+        release = asyncio.Event()
 
-        @cachier(backend="memory", stale_after=timedelta(seconds=1), next_time=True)
-        async def slow_async_func(x):
+        @cachier(backend="memory", next_time=True)
+        async def slow_async_func(x: int) -> int:
             nonlocal call_count
             call_count += 1
-            await asyncio.sleep(1.0)  # Long enough to create processing overlap
-            return call_count * 10
+            if call_count > 1:
+                await release.wait()
+            return call_count * x
 
+        assert await slow_async_func(5) == 5
+        stale = timedelta(seconds=-1)
+        assert await slow_async_func(5, max_age=stale) == 5
+        assert await slow_async_func(5, max_age=stale) == 5
+        await asyncio.sleep(0)  # Let the refresh reach the event.
+        assert call_count == 2
+
+        assert await slow_async_func(5, max_age=stale) == 5
+        release.set()
+        await asyncio.sleep(0)  # Run any queued refreshes.
+
+        assert call_count == 2
+        assert await slow_async_func(5) == 10
         slow_async_func.clear_cache()
-        call_count = 0
 
-        # First call - populate cache
-        result1 = await slow_async_func(5)
-        assert result1 == 10
-        assert call_count == 1
+    async def test_next_time_retry_after_cancel_before_start(self) -> None:
+        """A cancelled refresh must not prevent future refreshes.
 
-        # Wait for cache to become stale
-        await asyncio.sleep(1.5)
+        Cancel before the background coroutine has a chance to run its finally block.
+        """
+        calls = 0
 
-        # Start a slow recalculation in background (don't await it yet)
-        task1 = asyncio.create_task(slow_async_func(5))
+        @cachier(backend="memory", next_time=True)
+        async def compute() -> int:
+            nonlocal calls
+            calls += 1
+            return calls
 
-        # Give it a moment to mark entry as being processed
-        await asyncio.sleep(0.1)
+        stale = timedelta(seconds=-1)
+        assert await compute() == 1
+        before = asyncio.all_tasks()
+        assert await compute(max_age=stale) == 1
+        (refresh,) = asyncio.all_tasks() - before
+        refresh.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await refresh
 
-        # Now make another call while first one is still processing
-        # This should return the stale value because entry._processing=True and next_time=True
-        result2 = await slow_async_func(5)
-        assert result2 == 10  # Should return stale value
-
-        # Wait for background task to complete
-        await task1
-
-        # Wait enough time for the background update to complete and cache to be updated
-        await asyncio.sleep(1.5)
-
-        # Next call should get an updated value (could be 20 or 30 depending on background tasks)
-        result3 = await slow_async_func(5)
-        assert result3 > 10  # Should be updated from background
-
-        slow_async_func.clear_cache()
+        assert await compute(max_age=stale) == 1
+        await asyncio.sleep(0)
+        assert await compute() == 2
+        compute.clear_cache()
 
 
 # =============================================================================
