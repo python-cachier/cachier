@@ -118,6 +118,8 @@ def _function_thread(core: _BaseCore, key, func, args, kwds):
 
 async def _function_thread_async(core: _BaseCore, key, func, args, kwds):
     try:
+        # A task cancelled before it starts must never leave a processing flag behind.
+        await core.amark_entry_being_calculated(key)
         func_res = await func(*args, **kwds)
         await core.aset_entry(key, func_res)
     except BaseException as exc:
@@ -620,6 +622,9 @@ def cachier(
                 _mctx.record_recalculation()
                 return _calc_entry(core, key, func, args, kwds, _print)
 
+        # Keep a strong reference from scheduling until completion, including before the first await.
+        refreshes: dict[str, asyncio.Task[None]] = {}
+
         async def _call_async(*args, max_age: Optional[timedelta] = None, **kwds):
             # NOTE: For async functions, wait_for_calc_timeout is not honored.
             # Instead of blocking the event loop waiting for concurrent
@@ -689,15 +694,21 @@ def cachier(
                     _mctx.record_stale_hit()
                     _mctx.record_miss()
                     if _next_time:
+                        current = refreshes.get(key)
+                        if current is not None and not current.done():
+                            _print("Returning stale.")
+                            return entry.value
                         _print("Async calc and return stale")
                         _mctx.record_recalculation()
-                        # Mark entry as being calculated; background task will
-                        # update cache and clear the flag when done.
-                        await core.amark_entry_being_calculated(key)
-                        # Use asyncio.create_task for background execution,
-                        # ensuring that the processing flag is only cleared
-                        # after recomputation completes.
-                        asyncio.create_task(_background_recalc_async(core, key, func, args, kwds))
+                        task = asyncio.create_task(_background_recalc_async(core, key, func, args, kwds))
+                        refreshes[key] = task
+
+                        def discard_refresh(done: asyncio.Task[None]) -> None:
+                            """Keep any newer refresh scheduled before this callback ran."""
+                            if refreshes.get(key) is done:
+                                del refreshes[key]
+
+                        task.add_done_callback(discard_refresh)
                         return entry.value
                     _print("Calling decorated function and waiting")
                     _mctx.record_recalculation()
