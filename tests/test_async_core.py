@@ -591,6 +591,7 @@ class TestConcurrentAccess:
         """Return the stale value to both callers while a single refresh runs.
 
         Force staleness only for these calls so the final read checks the refreshed value.
+
         """
         call_count = 0
         release = asyncio.Event()
@@ -622,6 +623,7 @@ class TestConcurrentAccess:
         """A cancelled refresh must not prevent future refreshes.
 
         Cancel before the background coroutine has a chance to run its finally block.
+
         """
         calls = 0
 
