@@ -503,3 +503,27 @@ def test_raise_exception(tmpdir, backend: str):
         tmp_test(123)
     with pytest.raises(RuntimeError):
         tmp_test(123)
+
+
+@pytest.mark.parametrize(
+    "backend",
+    [pytest.param("memory", marks=pytest.mark.memory), pytest.param("pickle", marks=pytest.mark.pickle)],
+)
+def test_allow_none_waits_for_first_calculation(tmp_path, backend):
+    """A call made during the first calculation must not return the placeholder None."""
+    started = threading.Event()
+
+    @cachier.cachier(backend=backend, cache_dir=tmp_path, allow_none=True)
+    def slow_double(x):
+        started.set()
+        sleep(0.5)
+        return 2 * x
+
+    results = []
+    thread = threading.Thread(target=lambda: results.append(slow_double(21)), daemon=True)
+    thread.start()
+    assert started.wait(timeout=5)
+    results.append(slow_double(21))
+    thread.join(timeout=5)
+
+    assert results == [42, 42]

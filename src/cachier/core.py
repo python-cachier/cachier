@@ -552,7 +552,8 @@ def cachier(
                     _mctx.record_recalculation()
                     return _calc_entry(core, key, func, args, kwds, _print)
                 _print("Entry found.")
-                if _allow_none or entry.value is not None:
+                # an entry that was never completed holds None as a placeholder
+                if (_allow_none and entry._completed) or entry.value is not None:
                     _print("Cached result found.")
                     now = datetime.now()
                     max_allowed_age = _stale_after
@@ -668,7 +669,8 @@ def cachier(
                     _mctx.record_recalculation()
                     return await _calc_entry_async(core, key, func, args, kwds, _print)
                 _print("Entry found.")
-                if _allow_none or entry.value is not None:
+                # an entry that was never completed holds None as a placeholder
+                if (_allow_none and entry._completed) or entry.value is not None:
                     _print("Cached result found.")
                     now = datetime.now()
                     max_allowed_age = _stale_after

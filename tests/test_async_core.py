@@ -648,6 +648,22 @@ class TestConcurrentAccess:
 class TestNoneHandling:
     """Tests for allow_none parameter behavior."""
 
+    @pytest.mark.memory
+    @pytest.mark.asyncio
+    async def test_allow_none_during_first_calculation(self):
+        """A call made during the first calculation must not return the placeholder None."""
+
+        @cachier(backend="memory", allow_none=True)
+        async def slow_double(x):
+            await asyncio.sleep(0.1)
+            return 2 * x
+
+        slow_double.clear_cache()
+
+        assert await asyncio.gather(slow_double(21), slow_double(21)) == [42, 42]
+
+        slow_double.clear_cache()
+
     async def test_not_cached_by_default(self):
         """Test that None values are not cached when allow_none=False."""
         call_count = 0
